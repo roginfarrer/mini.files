@@ -314,6 +314,11 @@
 ---
 --- - Moving directory inside itself is not supported.
 ---
+--- Renaming or moving a tracked file or a directory with tracked entries within
+--- the same Git worktree uses `git mv` when Git is available. This stages the
+--- path change. Untracked paths and moves between worktrees use regular file
+--- system operations.
+---
 --- # LSP integration ~
 ---
 --- Create, delete, and rename are LSP aware (on Neovim>=0.11): the information
@@ -2975,7 +2980,9 @@ H.fs_do.move = function(from, to, skip_buf_rename)
 
   -- Move while allowing to create directory
   vim.fn.mkdir(H.fs_get_parent(to), 'p')
-  local success, _, err_code = vim.uv.fs_rename(from, to)
+  local success, _, err_code
+  if not skip_buf_rename then success = H.git_move(from, to) end
+  if success == nil then success, _, err_code = vim.uv.fs_rename(from, to) end
 
   if err_code == 'EXDEV' then
     -- Handle cross-device move separately as `loop.fs_rename` does not work
@@ -3001,6 +3008,36 @@ H.fs_do.move = function(from, to, skip_buf_rename)
 end
 
 H.fs_do.rename = H.fs_do.move
+
+H.git_move = function(from, to)
+  if vim.fn.executable('git') == 0 then return nil end
+
+  -- Resolve parent directories without dereferencing symlinks being moved.
+  local from_dir = vim.uv.fs_realpath(H.fs_get_parent(from))
+  local to_dir = vim.uv.fs_realpath(H.fs_get_parent(to))
+  if from_dir == nil or to_dir == nil then return nil end
+
+  local root_args = { 'git', 'rev-parse', '--show-toplevel' }
+  local root = vim.system(root_args, { cwd = from_dir }):wait()
+  if root.code ~= 0 then return nil end
+  if from_dir ~= to_dir then
+    local target_root = vim.system(root_args, { cwd = to_dir }):wait()
+    if target_root.code ~= 0 or target_root.stdout ~= root.stdout then return nil end
+  end
+
+  local source = vim.fs.joinpath(from_dir, H.fs_get_basename(from))
+  local target = vim.fs.joinpath(to_dir, H.fs_get_basename(to))
+  local opts = { cwd = from_dir }
+  local result = vim.system({ 'git', '--literal-pathspecs', 'ls-files', '--cached', '-z', '--', source }, opts):wait()
+  if result.code == 0 then
+    if result.stdout == '' then return nil end
+    result = vim.system({ 'git', 'mv', '--', source, target }, opts):wait()
+    if result.code == 0 then return true end
+  end
+
+  H.notify(string.format('Git could not move %s to %s. %s', from, to, vim.trim(result.stderr or '')), 'WARN')
+  return false
+end
 
 H.rename_loaded_buffer = function(buf_id, from, to)
   if not (vim.api.nvim_buf_is_loaded(buf_id) and vim.bo[buf_id].buftype == '') then return end

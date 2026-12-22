@@ -318,6 +318,11 @@ Note that order of text manipulation steps does not affect performed actions.
 
 - Moving directory inside itself is not supported.
 
+Renaming or moving a tracked file or a directory with tracked entries within
+the same Git worktree uses `git mv` when Git is available. This stages the
+path change. Untracked paths and moves between worktrees use regular file
+system operations.
+
 # LSP integration ~
 
 Create, delete, and rename are LSP aware (on Neovim>=0.11): the information
